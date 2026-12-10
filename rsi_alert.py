@@ -1,37 +1,27 @@
 """
-RSI Discord Alert Bot — Final Stable Hybrid Edition
+RSI Discord Alert Bot — Combined Alerts + Hourly :50 Digest
 --------------------------------------------------
-Uses TWO data sources, based on thorough testing of what's actually
-supported for free, with no broker account or country restrictions:
+Two kinds of Discord alerts:
 
-1. TradingView (via tradingview-ta) for crypto, forex, and gold — pulled
-   directly from TradingView's own servers using exchanges confirmed to
-   work (Binance, OANDA, Forex.com). This matches TradingView's own chart
-   values exactly.
+1. COMBINED ALERT (any time): when BOTH the 5-minute and 1-hour RSI (14
+   period) of an instrument are below 30, or both above 70. One alert when
+   it starts; the next only after it has ended and happens again.
 
-2. Yahoo Finance for Nasdaq 100, S&P 500, US Oil, and Silver — TradingView's
-   API has a hard limitation where it does NOT support index-type
-   instruments at all (confirmed directly from the library's own
-   documentation), regardless of which broker exchange is used. For these,
-   we pull futures price history directly and calculate RSI ourselves using
-   Wilder's smoothing method — the same standard formula TradingView uses
-   internally.
+2. HOURLY DIGEST (at :50 of every hour, 10 minutes before the 1h candle
+   closes): one message listing every instrument whose 5m and/or 1h RSI is
+   below 30 or above 70 at that moment, showing both RSI values.
+   Times are UTC, which matches TradingView's 1h candles.
 
-Note on UK 100: it uses the plain cash FTSE index, since no reliable free
-continuous futures ticker exists for it. This means its RSI may be
-unreliable outside London trading hours (8 AM-4:30 PM UK time), when the
-cash index goes stale but broker CFDs keep moving.
+Data sources:
+- TradingView (via tradingview-ta) for crypto, forex, and gold.
+- Yahoo Finance for Nasdaq 100, S&P 500, US Oil, Silver and UK 100
+  (RSI calculated with Wilder's method, the same formula TradingView uses).
 
-All symbols are checked AT THE SAME TIME (in parallel) instead of one after
-another, so a full run finishes quickly and doesn't pile up against the
-next scheduled trigger.
+Note on UK 100: it uses the plain cash FTSE index, so its RSI may be
+unreliable outside London trading hours (8 AM-4:30 PM UK time).
 
-Sends a Discord alert ONLY when RSI newly crosses below 30 (oversold) or
-above 70 (overbought) — not on every single check — so you don't get
-spammed while it sits there.
-
-You should NOT need to understand this code. Just edit the two watchlists
-below if you want to add/remove symbols. Everything else can stay as-is.
+You should NOT need to understand this code. Just edit the settings and
+watchlists below if you want to change something.
 """
 
 import os
@@ -52,13 +42,26 @@ OVERSOLD = 30
 OVERBOUGHT = 70
 RSI_PERIOD = 14
 
+# --- Combined alert (5m and 1h both extreme at the same time) ---
+ENABLE_COMBINED_ALERTS = True
+
+# --- Old separate alerts for each timeframe on its own ---
+ALSO_ALERT_INDIVIDUAL = False
+
+# --- Hourly digest, sent 10 minutes before the 1h candle closes ---
+ENABLE_HOURLY_DIGEST = True
+DIGEST_MINUTE = 50           # minute of the hour (UTC) the digest is sent
+DIGEST_WINDOW_MINUTES = 4    # allows for small delays: sends if the run lands on :50 to :53
+DIGEST_REQUIRE_BOTH = False  # False = list instruments where 5m OR 1h is extreme
+                             # True  = list only instruments where BOTH are extreme (same direction)
+
 STATE_FILE = "state.json"
 LOG_FILE = "rsi_log.csv"
 MAX_LOG_LINES = 5000
 
 MAX_WORKERS = 10
 
-# ---- Source 1: TradingView (crypto, forex, gold) — confirmed working exchanges ----
+# ---- Source 1: TradingView (crypto, forex, gold) ----
 TV_WATCHLIST = [
     {"name": "BTC/USD",   "symbol": "BTCUSDT",    "exchange": "BINANCE", "screener": "crypto"},
     {"name": "ETH/USD",   "symbol": "ETHUSDT",    "exchange": "BINANCE", "screener": "crypto"},
@@ -76,13 +79,13 @@ TV_TIMEFRAMES = [
     {"label": "1h", "interval": Interval.INTERVAL_1_HOUR},
 ]
 
-# ---- Source 2: Yahoo Finance (indices/commodities TradingView's API can't serve) ----
+# ---- Source 2: Yahoo Finance (indices/commodities) ----
 YF_WATCHLIST = [
-    {"name": "US OIL",     "ticker": "CL=F"},   # WTI Crude futures — same feed brokers use
-    {"name": "NASDAQ 100", "ticker": "NQ=F"},   # futures — cash index goes stale overnight
-    {"name": "US 500",     "ticker": "ES=F"},   # futures — cash index goes stale overnight
-    {"name": "XAG/USD",    "ticker": "SI=F"},   # Silver futures — same feed brokers use
-    {"name": "UK 100",     "ticker": "^FTSE"},  # cash index — unreliable outside London hours
+    {"name": "US OIL",     "ticker": "CL=F"},
+    {"name": "NASDAQ 100", "ticker": "NQ=F"},
+    {"name": "US 500",     "ticker": "ES=F"},
+    {"name": "XAG/USD",    "ticker": "SI=F"},
+    {"name": "UK 100",     "ticker": "^FTSE"},
 ]
 
 YF_TIMEFRAMES = [
@@ -93,6 +96,9 @@ YF_TIMEFRAMES = [
 # ===========================================================================
 
 _state_lock = threading.Lock()
+
+# Collects the latest RSI of every instrument: {"EUR/USD": {"5m": 41.2, "1h": 55.0}, ...}
+results = {}
 
 
 def load_state():
@@ -137,6 +143,8 @@ def log_rsi(name, timeframe_label, rsi, status):
 
 
 def get_status(rsi):
+    if rsi is None:
+        return "neutral"
     if rsi <= OVERSOLD:
         return "oversold"
     elif rsi >= OVERBOUGHT:
@@ -144,20 +152,103 @@ def get_status(rsi):
     return "neutral"
 
 
-def handle_result(key, name, timeframe_label, rsi, state):
+def record_result(key, name, timeframe_label, rsi, state):
+    """Stores the reading so the combined check and digest can use it later."""
     with _state_lock:
-        new_status = get_status(rsi)
-        old_status = state.get(key, "neutral")
+        results.setdefault(name, {})[timeframe_label] = rsi
+        status = get_status(rsi)
+        log_rsi(name, timeframe_label, rsi, status)
 
-        log_rsi(name, timeframe_label, rsi, new_status)
+        if ALSO_ALERT_INDIVIDUAL:
+            old_status = state.get(key, "neutral")
+            if status != old_status and status != "neutral":
+                emoji = "📉" if status == "oversold" else "📈"
+                send_discord_alert(
+                    f"{emoji} **{name}** ({timeframe_label}) RSI is **{rsi}** — {status.upper()}"
+                )
+            state[key] = status
+
+
+def check_combined(state):
+    """Alerts when BOTH 5m and 1h RSI are oversold, or both overbought."""
+    for name, readings in results.items():
+        if "5m" not in readings or "1h" not in readings:
+            continue  # one timeframe failed this run, so skip and keep old state
+
+        rsi_5m = readings["5m"]
+        rsi_1h = readings["1h"]
+
+        if rsi_5m <= OVERSOLD and rsi_1h <= OVERSOLD:
+            new_status = "oversold"
+        elif rsi_5m >= OVERBOUGHT and rsi_1h >= OVERBOUGHT:
+            new_status = "overbought"
+        else:
+            new_status = "neutral"
+
+        key = f"COMBINED_{name}"
+        old_status = state.get(key, "neutral")
 
         if new_status != old_status and new_status != "neutral":
             emoji = "📉" if new_status == "oversold" else "📈"
             send_discord_alert(
-                f"{emoji} **{name}** ({timeframe_label}) RSI is **{rsi}** — {new_status.upper()}"
+                f"{emoji} **{name}** — 5m RSI **{rsi_5m}** and 1h RSI **{rsi_1h}** "
+                f"are both {new_status.upper()}"
             )
 
         state[key] = new_status
+
+
+def _tag(status):
+    if status == "oversold":
+        return " OVERSOLD"
+    if status == "overbought":
+        return " OVERBOUGHT"
+    return ""
+
+
+def send_hourly_digest(state, now=None):
+    """At :50 of each hour, lists instruments with 5m and/or 1h RSI past 30/70."""
+    now = now or datetime.now(timezone.utc)
+
+    if not (DIGEST_MINUTE <= now.minute < DIGEST_MINUTE + DIGEST_WINDOW_MINUTES):
+        return
+
+    hour_key = now.strftime("%Y-%m-%d-%H")
+    if state.get("DIGEST_LAST_SENT") == hour_key:
+        return  # already handled this hour
+    state["DIGEST_LAST_SENT"] = hour_key
+
+    lines = []
+    for name in sorted(results):
+        rsi_5m = results[name].get("5m")
+        rsi_1h = results[name].get("1h")
+        status_5m = get_status(rsi_5m)
+        status_1h = get_status(rsi_1h)
+
+        if DIGEST_REQUIRE_BOTH:
+            flagged = status_5m != "neutral" and status_5m == status_1h
+        else:
+            flagged = status_5m != "neutral" or status_1h != "neutral"
+        if not flagged:
+            continue
+
+        statuses = {status_5m, status_1h} - {"neutral"}
+        if statuses == {"oversold"}:
+            emoji = "📉"
+        elif statuses == {"overbought"}:
+            emoji = "📈"
+        else:
+            emoji = "⚠️"
+
+        text_5m = "n/a" if rsi_5m is None else f"{rsi_5m}{_tag(status_5m)}"
+        text_1h = "n/a" if rsi_1h is None else f"{rsi_1h}{_tag(status_1h)}"
+        lines.append(f"{emoji} **{name}** — 5m: {text_5m} | 1h: {text_1h}")
+
+    if not lines:
+        print("Hourly digest: nothing past 30/70, no message sent.")
+        return
+
+    send_discord_alert("⏰ **10 min before 1h candle close**\n" + "\n".join(lines))
 
 
 def check_tv_symbol(entry, timeframe, state):
@@ -172,7 +263,7 @@ def check_tv_symbol(entry, timeframe, state):
         analysis = handler.get_analysis()
         rsi = round(analysis.indicators["RSI"], 2)
         print(f"{entry['name']} [{timeframe['label']}]: RSI = {rsi}")
-        handle_result(key, entry["name"], timeframe["label"], rsi, state)
+        record_result(key, entry["name"], timeframe["label"], rsi, state)
 
     except Exception as e:
         print(f"Error checking {entry['name']} [{timeframe['label']}]: {e}")
@@ -212,7 +303,7 @@ def check_yf_symbol(entry, timeframe, state):
         rsi_series = calculate_rsi(closes, RSI_PERIOD)
         rsi = round(float(rsi_series.iloc[-1]), 2)
         print(f"{entry['name']} [{timeframe['label']}]: RSI = {rsi}")
-        handle_result(key, entry["name"], timeframe["label"], rsi, state)
+        record_result(key, entry["name"], timeframe["label"], rsi, state)
 
     except Exception as e:
         print(f"Error checking {entry['name']} [{timeframe['label']}]: {e}")
@@ -234,6 +325,10 @@ def main():
         for task in as_completed(tasks):
             task.result()
 
+    if ENABLE_COMBINED_ALERTS:
+        check_combined(state)
+    if ENABLE_HOURLY_DIGEST:
+        send_hourly_digest(state)
     save_state(state)
 
 
