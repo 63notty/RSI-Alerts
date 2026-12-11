@@ -41,7 +41,7 @@
   "USDCAD_OANDA_1h": "neutral",
   "AUDUSD_FOREXCOM_5m": "neutral",
   "AUDUSD_FOREXCOM_1h": "neutral",
-  "COMBINED_BTC/USD": "neutral",
+  "COMBINED_BTC/USD": "oversold",
   "COMBINED_ETH/USD": "neutral",
   "COMBINED_XAU/USD": "neutral",
   "COMBINED_EUR/USD": "neutral",
