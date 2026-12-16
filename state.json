@@ -44,7 +44,7 @@
   "COMBINED_BTC/USD": "neutral",
   "COMBINED_ETH/USD": "neutral",
   "COMBINED_XAU/USD": "neutral",
-  "COMBINED_EUR/USD": "neutral",
+  "COMBINED_EUR/USD": "oversold",
   "COMBINED_GBP/USD": "neutral",
   "COMBINED_AUD/USD": "neutral",
   "COMBINED_USD/CHF": "neutral",
@@ -54,6 +54,6 @@
   "COMBINED_XAG/USD": "neutral",
   "COMBINED_NASDAQ 100": "neutral",
   "COMBINED_US 500": "neutral",
-  "COMBINED_US OIL": "neutral",
+  "COMBINED_US OIL": "overbought",
   "DIGEST_LAST_SENT": "2026-12-16-17"
 }
