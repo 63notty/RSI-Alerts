@@ -42,7 +42,7 @@
   "AUDUSD_FOREXCOM_5m": "neutral",
   "AUDUSD_FOREXCOM_1h": "neutral",
   "COMBINED_BTC/USD": "neutral",
-  "COMBINED_ETH/USD": "overbought",
+  "COMBINED_ETH/USD": "neutral",
   "COMBINED_XAU/USD": "neutral",
   "COMBINED_EUR/USD": "neutral",
   "COMBINED_GBP/USD": "neutral",
@@ -55,5 +55,5 @@
   "COMBINED_NASDAQ 100": "neutral",
   "COMBINED_US 500": "neutral",
   "COMBINED_US OIL": "neutral",
-  "DIGEST_LAST_SENT": "2026-12-24-07"
+  "DIGEST_LAST_SENT": "2026-12-24-08"
 }
